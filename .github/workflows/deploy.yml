@@ -1,0 +1,35 @@
+name: Deploy to OCI via Coolify
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    name: Trigger Coolify Deployment
+    
+    steps:
+      - name: Security Check - Verify Secrets
+        id: check_secrets
+        env:
+          COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_WEBHOOK_URL }}
+        run: |
+          if [ -z "$COOLIFY_WEBHOOK" ]; then
+            echo "Error: COOLIFY_WEBHOOK_URL secret is not set."
+            exit 1
+          fi
+          echo "Secrets verified. Proceeding with deployment."
+
+      - name: Trigger Webhook
+        uses: fjogeleit/http-request-action@v1
+        with:
+          url: ${{ secrets.COOLIFY_WEBHOOK_URL }}
+          method: 'POST'
+          customHeaders: '{"Authorization": "Bearer ${{ secrets.COOLIFY_TOKEN }}"}'
+          timeout: 10000
+
+      - name: Deployment Status
+        run: echo "Deployment webhook triggered successfully to OCI ARM64 instance."
