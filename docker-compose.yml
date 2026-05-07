@@ -1,56 +1,112 @@
 version: '3.8'
 
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "20m"
+    max-file: "3"
+
 services:
   frontend:
-    image: ghcr.io/pauloarthurrocha/app-frontend:latest
+    image: ghcr.io/pauloarthurrocha/app-frontend:${IMAGE_TAG:-latest}
     container_name: web_frontend
     restart: unless-stopped
-    ports:
-      - "3000:3000"
-    environment:
-      - NODE_ENV=production
-      - NEXT_PUBLIC_API_URL=https://api.example.com
+    env_file:
+      - .env.production
     networks:
       - public_network
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1G
 
   backend:
-    image: ghcr.io/pauloarthurrocha/app-backend:latest
+    image: ghcr.io/pauloarthurrocha/app-backend:${IMAGE_TAG:-latest}
     container_name: api_backend
     restart: unless-stopped
-    ports:
-      - "8000:8000"
-    environment:
-      - ENVIRONMENT=production
-      - DATABASE_URL=postgresql://user:pass@db:5432/appdb
-      - REDIS_URL=redis://cache:6379/0
+    env_file:
+      - .env.production
     depends_on:
-      - db
-      - cache
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
     networks:
       - public_network
       - internal_network
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G
 
-  db:
-    image: ankane/pgvector:latest
-    container_name: postgres_db
+  worker:
+    image: ghcr.io/pauloarthurrocha/app-backend:${IMAGE_TAG:-latest}
+    container_name: arq_worker
     restart: unless-stopped
-    environment:
-      - POSTGRES_USER=user
-      - POSTGRES_PASSWORD=pass
-      - POSTGRES_DB=appdb
-    volumes:
-      - pgdata:/var/lib/postgresql/data
+    command: arq app.worker.WorkerSettings
+    env_file:
+      - .env.production
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
     networks:
       - internal_network
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 2G
+
+  db:
+    image: ankane/pgvector:v0.5.1
+    container_name: postgres_db
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init-scripts:/docker-entrypoint-initdb.d
+    networks:
+      - internal_network
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   cache:
     image: redis:7-alpine
     container_name: redis_cache
     restart: unless-stopped
+    command: redis-server --requirepass ${REDIS_PASSWORD}
     volumes:
       - redisdata:/data
     networks:
       - internal_network
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
 
 networks:
   public_network:
@@ -61,4 +117,6 @@ networks:
 
 volumes:
   pgdata:
+    driver: local
   redisdata:
+    driver: local
